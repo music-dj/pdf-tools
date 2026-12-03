@@ -55,10 +55,11 @@ class DroppableGraphicsView(QGraphicsView):
 
 # Custom ListWidget supporting both internal reorder AND external file Drag & Drop
 class DroppableListWidget(QListWidget):
-    def __init__(self, on_files_dropped_callback, parent=None):
+    def __init__(self, on_files_dropped_callback, parent=None, *, insert_at_drop=False):
         super().__init__(parent)
         self.setAcceptDrops(True)
         self.on_files_dropped = on_files_dropped_callback
+        self.insert_at_drop = insert_at_drop
 
     def dragEnterEvent(self, event):
         if event.mimeData().hasUrls() or event.source() == self:
@@ -75,7 +76,20 @@ class DroppableListWidget(QListWidget):
     def dropEvent(self, event):
         if event.mimeData().hasUrls():
             files = [url.toLocalFile() for url in event.mimeData().urls()]
-            self.on_files_dropped(files)
+            if self.insert_at_drop:
+                point = event.position().toPoint()
+                item = self.itemAt(point)
+                row = self.count()
+                if item is not None:
+                    rect = self.visualItemRect(item)
+                    if self.viewMode() == QListWidget.ViewMode.IconMode:
+                        after = point.x() > rect.center().x()
+                    else:
+                        after = point.y() > rect.center().y()
+                    row = self.row(item) + after
+                self.on_files_dropped(files, row)
+            else:
+                self.on_files_dropped(files)
             event.acceptProposedAction()
         else:
             super().dropEvent(event)
@@ -747,7 +761,7 @@ class GenericWorker(QThread):
 class ModernUI(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PDF Master Pro V3.3.0")
+        self.setWindowTitle("PDF Master Pro V3.4.0")
         self.setGeometry(100, 100, 1180, 820)
         
         # Set Window and Taskbar Icon
@@ -834,7 +848,7 @@ class ModernUI(QMainWindow):
         footer.setStyleSheet("color: #a6beda; font-size: 11px; padding: 5px;")
         main_layout.addWidget(footer)
 
-    def run_background_task(self, title, work_func, on_success, *args, **kwargs):
+    def run_background_task(self, title, work_func, on_success, *args, cancellable=True, **kwargs):
         self.progress_dlg = QProgressDialog(title, "Cancel", 0, 100, self)
         self.progress_dlg.setWindowTitle("Processing")
         self.progress_dlg.setWindowModality(Qt.WindowModality.WindowModal)
@@ -855,7 +869,11 @@ class ModernUI(QMainWindow):
             
         self.worker.finished_signal.connect(handle_finish)
         self.worker.error_signal.connect(handle_error)
-        self.progress_dlg.canceled.connect(self.worker.terminate)
+        if cancellable:
+            self.progress_dlg.canceled.connect(self.worker.terminate)
+        else:
+            self.progress_dlg.setCancelButton(None)
+            self.progress_dlg.setWindowFlag(Qt.WindowType.WindowCloseButtonHint, False)
         
         self.worker.start()
         self.progress_dlg.show()
@@ -959,12 +977,26 @@ class ModernUI(QMainWindow):
                 orig_page = item.data(Qt.ItemDataRole.UserRole + 1)
                 item.setText(f"Page {i+1} (was {orig_page+1})")
 
-    def build_list_ui(self, filter_str, parent_layout, valid_extensions):
-        def handle_external_drop(files):
-            valid_files = [f for f in files if any(f.lower().endswith(ext) for ext in valid_extensions)]
-            self.add_specific_files_to_list(list_widget, valid_files)
+    def build_list_ui(self, filter_str, parent_layout, valid_extensions, *, mixed=False):
+        def add_supported_files(files, row=None):
+            if not mixed and row is None:
+                files = [f for f in files if any(f.lower().endswith(ext) for ext in valid_extensions)]
+            elif mixed:
+                supported = [f for f in files if f.lower().endswith(valid_extensions) and os.path.isfile(f)]
+                rejected = [os.path.basename(f) for f in files if f not in supported]
+                if rejected:
+                    self.show_msg("Unsupported Files", "\n".join(rejected))
+                files = supported
+            self.add_specific_files_to_list(list_widget, files, row=row, thumbnails=not mixed)
 
-        list_widget = DroppableListWidget(handle_external_drop)
+        def choose_files():
+            if not mixed:
+                self.add_files_to_list(list_widget, filter_str)
+                return
+            files, _ = QFileDialog.getOpenFileNames(self, "Select Files to Merge", "", filter_str)
+            add_supported_files(files)
+
+        list_widget = DroppableListWidget(add_supported_files, insert_at_drop=mixed)
         list_widget.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         list_widget.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
         list_widget.setAcceptDrops(True)
@@ -989,10 +1021,18 @@ class ModernUI(QMainWindow):
         btn_layout.addWidget(btn_view_list)
         btn_layout.addWidget(btn_view_icon)
 
-        btn_add.clicked.connect(lambda: self.add_files_to_list(list_widget, filter_str))
+        btn_add.clicked.connect(choose_files)
         btn_remove.clicked.connect(lambda: self.remove_selected_items(list_widget))
         btn_view_list.clicked.connect(lambda: list_widget.setViewMode(QListWidget.ViewMode.ListMode))
-        btn_view_icon.clicked.connect(lambda: list_widget.setViewMode(QListWidget.ViewMode.IconMode))
+        def show_thumbnails():
+            if mixed:
+                for index in range(list_widget.count()):
+                    item = list_widget.item(index)
+                    if item.icon().isNull():
+                        item.setIcon(self.get_thumbnail(item.data(Qt.ItemDataRole.UserRole)))
+            list_widget.setViewMode(QListWidget.ViewMode.IconMode)
+
+        btn_view_icon.clicked.connect(show_thumbnails)
         
         return list_widget, btn_layout
 
@@ -1001,14 +1041,16 @@ class ModernUI(QMainWindow):
             list_widget.takeItem(list_widget.row(item))
         self.update_list_numbers(list_widget)
 
-    def add_specific_files_to_list(self, list_widget, files):
-        for f in files:
+    def add_specific_files_to_list(self, list_widget, files, *, row=None, thumbnails=True):
+        row = list_widget.count() if row is None else row
+        for index, f in enumerate(files, row):
             item = QListWidgetItem()
             item.setToolTip(f)
             item.setData(Qt.ItemDataRole.UserRole, f)
-            item.setIcon(self.get_thumbnail(f))
+            if thumbnails:
+                item.setIcon(self.get_thumbnail(f))
             item.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsDragEnabled)
-            list_widget.addItem(item)
+            list_widget.insertItem(index, item)
         self.update_list_numbers(list_widget)
 
     def add_files_to_list(self, list_widget, filter_str):
@@ -1016,7 +1058,9 @@ class ModernUI(QMainWindow):
         self.add_specific_files_to_list(list_widget, files)
 
     def sort_and_update(self, list_widget):
-        list_widget.sortItems()
+        items = [list_widget.takeItem(0) for _ in range(list_widget.count())]
+        for item in sorted(items, key=lambda item: os.path.basename(item.data(Qt.ItemDataRole.UserRole)).casefold()):
+            list_widget.addItem(item)
         self.update_list_numbers(list_widget)
 
     # ================= MASTER TAB 1: ORGANIZE & PAGES =================
@@ -1029,13 +1073,20 @@ class ModernUI(QMainWindow):
         # Sub 1: Merge
         w_merge = QWidget()
         vm = QVBoxLayout(w_merge)
-        self.pdf_list, pdf_btns = self.build_list_ui("PDF Files (*.pdf)", vm, ['.pdf'])
-        self.pdf_list.setViewMode(QListWidget.ViewMode.IconMode)
+        from merge_documents import MERGE_TYPES
+
+        hint = QLabel("Drop PDFs, images, Word, Excel or PowerPoint files. Reorder them, then merge into one PDF. "
+                      "Office formats require the corresponding Microsoft Office app.")
+        hint.setWordWrap(True)
+        vm.addWidget(hint)
+        patterns = " ".join(f"*{ext}" for ext in MERGE_TYPES)
+        self.pdf_list, pdf_btns = self.build_list_ui(f"Supported Files ({patterns});;All Files (*)",
+                                                    vm, MERGE_TYPES, mixed=True)
         vm.addLayout(pdf_btns)
         hm = QHBoxLayout()
         btn_sort_pdf = QPushButton("🔤 Sort Alphabetically")
         btn_sort_pdf.clicked.connect(lambda: self.sort_and_update(self.pdf_list))
-        btn_merge = QPushButton("🔗 Merge PDFs Now")
+        btn_merge = QPushButton("🔗 Merge into One PDF")
         btn_merge.setStyleSheet("background-color: #54efff; color: #091222; font-weight: bold; padding: 10px;")
         btn_merge.clicked.connect(self.merge_pdfs)
         hm.addWidget(btn_sort_pdf)
@@ -1258,23 +1309,17 @@ class ModernUI(QMainWindow):
         self.run_background_task("Converting Images to PDF...", work, lambda r: self.show_msg("Success", f"Saved successfully to:\n{out_path}"))
 
     def merge_pdfs(self):
-        import pymupdf as fitz
+        from merge_documents import merge_files
 
-        if self.pdf_list.count() == 0: return
-        pdf_paths = [self.pdf_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.pdf_list.count())]
-        out_path = self.get_auto_output_path(pdf_paths[0], "merged", ".pdf")
-        def work(progress_cb):
-            import fitz
-            result = fitz.open()
-            total = len(pdf_paths)
-            for i, p in enumerate(pdf_paths):
-                with fitz.open(p) as doc:
-                    result.insert_pdf(doc)
-                progress_cb(int(((i + 1) / total) * 90))
-            result.save(out_path)
-            result.close()
-            progress_cb(100)
-        self.run_background_task("Merging PDFs...", work, lambda r: self.show_msg("Success", f"Merged successfully to:\n{out_path}"))
+        if self.pdf_list.count() == 0:
+            return
+        paths = [self.pdf_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.pdf_list.count())]
+        out_path = self.get_auto_output_path(paths[0], "merged", ".pdf")
+        self.run_background_task(
+            "Converting and merging files...", merge_files,
+            lambda _: self.show_msg("Success", f"Merged successfully to:\n{out_path}"),
+            paths, out_path, cancellable=False,
+        )
 
     def create_split_widget(self):
         tab = QWidget()

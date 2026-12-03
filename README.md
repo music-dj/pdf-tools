@@ -80,3 +80,11 @@ Run `dist/PDF Master Pro/PDF Master Pro.exe`. Keep the adjacent `_internal` fold
 
 ## 📄 License
 This project is open-source and available under the [MIT License](LICENSE).
+
+## Windows installer
+
+Download the x64 Setup EXE from the [Releases page](https://github.com/music-dj/pdf-tools/releases/latest).
+It installs for the current user under LocalAppData and adds a Start menu shortcut.
+Office document conversion uses the corresponding Microsoft Office app installed on that PC.
+
+To reproduce the installer, build the Windows app into dist/v3.4.0 with PyInstaller and compile PDF Master Pro Installer.nsi with NSIS.
