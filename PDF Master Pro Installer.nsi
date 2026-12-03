@@ -1,9 +1,9 @@
-Unicode true
+﻿Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 
 !define PRODUCT "PDF Master Pro"
-!define VERSION "3.4.1"
+!define VERSION "3.4.2"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PDF Master Pro"
 
 Name "${PRODUCT} ${VERSION}"
@@ -11,13 +11,14 @@ OutFile "dist\PDF-Master-Pro-v${VERSION}-Windows-x64-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 RequestExecutionLevel user
 SetCompressor lzma
-Icon "installer-icon.ico"
-UninstallIcon "engine pdf.ico"
-VIProductVersion "3.4.1.0"
+!define MUI_ICON "installer-icon.ico"
+!define MUI_UNICON "engine pdf.ico"
+VIProductVersion "3.4.2.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "${PRODUCT} per-user installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 
+!define MUI_WELCOMEPAGE_TEXT "برمجة وتعديل الاستاذ محمد رائد$\r$\n$\r$\nThis wizard installs PDF Master Pro for your Windows account. It adds shortcuts to your desktop and Start menu."
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_TEXT "Installed to $INSTDIR. Open PDF Master Pro from the desktop or Start > All apps > PDF Master Pro."
