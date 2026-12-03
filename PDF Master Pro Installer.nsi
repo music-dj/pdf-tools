@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 
 !define PRODUCT "PDF Master Pro"
-!define VERSION "3.4.0"
+!define VERSION "3.4.1"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PDF Master Pro"
 
 Name "${PRODUCT} ${VERSION}"
@@ -11,15 +11,16 @@ OutFile "dist\PDF-Master-Pro-v${VERSION}-Windows-x64-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\${PRODUCT}"
 RequestExecutionLevel user
 SetCompressor lzma
-Icon "engine pdf.ico"
+Icon "installer-icon.ico"
 UninstallIcon "engine pdf.ico"
-VIProductVersion "3.4.0.0"
+VIProductVersion "3.4.1.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "${PRODUCT} per-user installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_TEXT "Installed to $INSTDIR. Open PDF Master Pro from the desktop or Start > All apps > PDF Master Pro."
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -36,9 +37,25 @@ FunctionEnd
 
 Section "Install"
     SetOutPath "$INSTDIR"
-    File /r "dist\v${VERSION}\PDF Master Pro\*"
+    File /r "dist\v3.4.0\PDF Master Pro\*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
-    CreateShortcut "$SMPROGRAMS\${PRODUCT}.lnk" "$INSTDIR\PDF Master Pro.exe"
+    ClearErrors
+    CreateDirectory "$SMPROGRAMS\${PRODUCT}"
+    CreateShortcut "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk" "$INSTDIR\PDF Master Pro.exe"
+    ${IfNot} ${Errors}
+        Delete "$SMPROGRAMS\${PRODUCT}.lnk"
+        System::Call 'shell32::SHChangeNotify(i 2, i 5, w "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk", p 0)'
+    ${Else}
+        MessageBox MB_ICONEXCLAMATION "Could not create the Start menu shortcut. Open the app from $INSTDIR." /SD IDOK
+    ${EndIf}
+
+    ClearErrors
+    CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\PDF Master Pro.exe"
+    ${IfNot} ${Errors}
+        System::Call 'shell32::SHChangeNotify(i 2, i 5, w "$DESKTOP\${PRODUCT}.lnk", p 0)'
+    ${Else}
+        MessageBox MB_ICONEXCLAMATION "Could not create the desktop shortcut. Open the app from $INSTDIR." /SD IDOK
+    ${EndIf}
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${PRODUCT}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
@@ -50,6 +67,9 @@ SectionEnd
 Section "Uninstall"
     SetShellVarContext current
     StrCpy $INSTDIR "$LOCALAPPDATA\Programs\${PRODUCT}"
+    Delete "$DESKTOP\${PRODUCT}.lnk"
+    Delete "$SMPROGRAMS\${PRODUCT}\${PRODUCT}.lnk"
+    RMDir "$SMPROGRAMS\${PRODUCT}"
     Delete "$SMPROGRAMS\${PRODUCT}.lnk"
     DeleteRegKey HKCU "${UNINSTALL_KEY}"
     Delete "$INSTDIR\PDF Master Pro.exe"
