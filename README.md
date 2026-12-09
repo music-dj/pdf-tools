@@ -1,15 +1,15 @@
-# PDF Master Pro V3.2.1 📄✨
+# PDF Master Pro V3.5.0 📄✨
 
 **PDF Master Pro** is a modern, powerful, and comprehensive all-in-one PDF manipulation desktop application built with Python and PyQt6. It provides advanced tools for organizing, converting, editing, rotating, and smartly compressing PDF files with zero hassle.
 
-**برنامج PDF Master Pro V3.2.1** هو تطبيق مكتبي متكامل واحترافي للتعامل مع ملفات PDF، يتميز بواجهة داكنة أنيقة وعصرية (Catppuccin theme) وسرعة فائقة في معالجة المستندات بدون الحاجة للاتصال بالإنترنت.
+**برنامج PDF Master Pro** هو تطبيق مكتبي متكامل واحترافي للتعامل مع ملفات PDF، يتميز بواجهة داكنة أنيقة وعصرية وسرعة فائقة في معالجة المستندات بدون الحاجة للاتصال بالإنترنت.
 
 ---
 
 ## 🚀 Key Features | المميزات الرئيسية
 
 ### 1. 📑 Organize Pages | تنظيم الصفحات
-- **Merge PDFs (دمج ملفات PDF):** Merge multiple PDF files into a single document with drag-and-drop file reordering and sorting.
+- **Merge PDFs (دمج ملفات PDF):** Merge PDFs, images, Word, Excel and PowerPoint files into one PDF in the order shown in the list. Office documents require the corresponding Microsoft Office application.
 - **Split PDF (تقسيم PDF):** Extract specific page ranges or selected pages with instant visual previews.
 - **Reorder Pages (إعادة ترتيب الصفحات):** Interactive thumbnail and list view. Drag and drop pages freely or use quick movement controls (`Move Left`, `Move Right`, `To First`, `To Last`, `Reverse All`).
 
@@ -33,11 +33,11 @@
 
 ---
 
-## 📥 Download Standalone Executable | تحميل البرنامج الجاهز
+## 📥 Windows download | تحميل البرنامج
 
-You can download the pre-compiled, fully standalone portable executable (`PDF Master Pro V3.exe`) from the [**Releases Page**](https://github.com/music-dj/pdf-tools/releases/latest).
-
-> **Note:** The standalone executable has all required engines (Ghostscript, cpdf, optipng, jpegoptim) bundled inside. It runs directly on any Windows 10/11 system without installing Python or any third-party dependencies!
+Download the x64 Setup EXE from [GitHub Releases](https://github.com/music-dj/pdf-tools/releases/latest).
+Setup installs for the current user without requesting administrator privileges.
+See [what's new in v3.5.0, with screenshots](docs/releases/v3.5.0.md).
 
 ---
 
@@ -87,4 +87,11 @@ Download the x64 Setup EXE from the [Releases page](https://github.com/music-dj/
 It installs for the current user under LocalAppData and adds shortcuts on the desktop and under Start > All apps > PDF Master Pro.
 Office document conversion uses the corresponding Microsoft Office app installed on that PC.
 
-To reproduce the installer, build the Windows app into dist/v3.4.0 with PyInstaller and compile PDF Master Pro Installer.nsi with NSIS.
+To reproduce the installer, build the Windows app with PyInstaller into the versioned directory (for example, dist/v3.5.0), then compile PDF Master Pro Installer.nsi with NSIS.
+
+### Publishing updates
+
+Set the same version in app_updates.py and the NSIS script. Publish a stable GitHub Release
+tagged vVERSION and attach PDF-Master-Pro-vVERSION-Windows-x64-Setup.exe.
+The app checks for updates at startup at most once a day and also offers a manual check.
+It verifies the installer against the SHA-256 digest in the GitHub Release before opening it.

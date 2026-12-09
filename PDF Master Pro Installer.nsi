@@ -3,7 +3,7 @@
 !include "x64.nsh"
 
 !define PRODUCT "PDF Master Pro"
-!define VERSION "3.4.2"
+!define VERSION "3.5.0"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PDF Master Pro"
 
 Name "${PRODUCT} ${VERSION}"
@@ -13,7 +13,7 @@ RequestExecutionLevel user
 SetCompressor lzma
 !define MUI_ICON "installer-icon.ico"
 !define MUI_UNICON "engine pdf.ico"
-VIProductVersion "3.4.2.0"
+VIProductVersion "${VERSION}.0"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "${PRODUCT} per-user installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
@@ -38,7 +38,7 @@ FunctionEnd
 
 Section "Install"
     SetOutPath "$INSTDIR"
-    File /r "dist\v3.4.0\PDF Master Pro\*"
+    File /r "dist\v${VERSION}\PDF Master Pro\*"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     ClearErrors
     CreateDirectory "$SMPROGRAMS\${PRODUCT}"

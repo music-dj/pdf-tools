@@ -1,9 +1,14 @@
 @echo off
 cd /d "%~dp0"
 echo ========================================================
-echo  Launching PDF Master Pro V3.3.0 (Test Version)
+echo  Launching PDF Master Pro V3.5.0 (Test Version)
 echo ========================================================
 echo.
+
+if exist "build\mixed-venv\Scripts\python.exe" (
+    "build\mixed-venv\Scripts\python.exe" "PDF editor tool.py"
+    exit /b
+)
 
 python "PDF editor tool.py"
 if errorlevel 1 (

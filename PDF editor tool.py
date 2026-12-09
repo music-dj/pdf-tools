@@ -4,6 +4,10 @@ import os
 import subprocess
 import tempfile
 import math
+from queue import Empty, SimpleQueue
+from threading import Thread
+
+from app_updates import APP_VERSION
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, 
     QTabWidget, QPushButton, QLabel, QFileDialog, QListWidget, 
@@ -11,9 +15,9 @@ from PyQt6.QtWidgets import (
     QMessageBox, QGraphicsView, QGraphicsScene, QGraphicsPathItem,
     QGraphicsTextItem, QGraphicsRectItem, QInputDialog, QFontDialog, QGroupBox, QGridLayout,
     QListWidgetItem, QScrollArea, QCheckBox, QGraphicsItem, QProgressDialog, QSlider,
-    QFontComboBox, QButtonGroup, QGraphicsEllipseItem, QMenu
+    QFontComboBox, QButtonGroup, QGraphicsEllipseItem, QMenu, QComboBox
 )
-from PyQt6.QtCore import Qt, QPointF, QSize, QRectF, QThread, pyqtSignal, QByteArray, QBuffer, QIODevice, QMarginsF, QSizeF
+from PyQt6.QtCore import Qt, QPointF, QSize, QRectF, QThread, pyqtSignal, QByteArray, QBuffer, QIODevice, QMarginsF, QSizeF, QSettings, QTimer, QDateTime
 from PyQt6.QtGui import QPen, QColor, QPainterPath, QPixmap, QImage, QIcon, QFont, QBrush, QTextCursor, QTextBlockFormat, QPainter, QPdfWriter, QPageSize
 
 # Custom GraphicsView supporting external file Drag & Drop
@@ -438,6 +442,7 @@ class InteractiveScene(QGraphicsScene):
         self.text_bold = False
         self.text_italic = False
         self.text_underline = False
+        self.on_color_sample = None
         self.on_mode_change_cb = None
         self.on_text_size_changed_cb = None
 
@@ -568,6 +573,14 @@ class InteractiveScene(QGraphicsScene):
         self.paste()
 
     def mousePressEvent(self, event):
+        if self.mode == "sample":
+            if event.button() == Qt.MouseButton.LeftButton and self.on_color_sample:
+                self.on_color_sample(event.scenePos())
+                event.accept()
+                return
+            super().mousePressEvent(event)
+            return
+
         if self.mode == "draw":
             self.drawing = True
             self.current_path = QPainterPath()
@@ -761,7 +774,7 @@ class GenericWorker(QThread):
 class ModernUI(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PDF Master Pro V3.4.0")
+        self.setWindowTitle(f"PDF Master Pro V{APP_VERSION}" + ("" if getattr(sys, "frozen", False) else " (Test)"))
         self.setGeometry(100, 100, 1180, 820)
         
         # Set Window and Taskbar Icon
@@ -846,7 +859,104 @@ class ModernUI(QMainWindow):
         footer = QLabel("© 2026 MRT — All Rights Reserved")
         footer.setAlignment(Qt.AlignmentFlag.AlignRight)
         footer.setStyleSheet("color: #a6beda; font-size: 11px; padding: 5px;")
-        main_layout.addWidget(footer)
+        footer_layout = QHBoxLayout()
+        self.btn_update = QPushButton("Check for Updates")
+        self.btn_update.clicked.connect(lambda: self.check_app_updates(manual=True))
+        footer_layout.addWidget(self.btn_update)
+        footer_layout.addStretch()
+        footer_layout.addWidget(footer)
+        main_layout.addLayout(footer_layout)
+
+        self.update_timer = QTimer(self)
+        self.update_timer.setInterval(150)
+        QTimer.singleShot(1500, self.check_app_updates)
+
+    def run_update_job(self, task, on_success, on_error):
+        results = SimpleQueue()
+
+        def work():
+            try:
+                results.put((True, task()))
+            except Exception as error:
+                results.put((False, str(error)))
+
+        def poll():
+            try:
+                success, result = results.get_nowait()
+            except Empty:
+                return
+            self.update_timer.stop()
+            self.update_timer.timeout.disconnect(poll)
+            self.btn_update.setEnabled(True)
+            self.btn_update.setText("Check for Updates")
+            (on_success if success else on_error)(result)
+
+        self.btn_update.setEnabled(False)
+        self.update_timer.timeout.connect(poll)
+        self.update_timer.start()
+        Thread(target=work, daemon=True).start()
+
+    def check_app_updates(self, *, manual=False):
+        from app_updates import check_for_update
+
+        if self.update_timer.isActive():
+            return
+        settings = QSettings("MRT", "PDF Master Pro")
+        now = QDateTime.currentSecsSinceEpoch()
+        previous = settings.value("lastUpdateCheck", 0, type=int)
+        if not manual and 0 <= now - previous < 86400:
+            return
+        settings.setValue("lastUpdateCheck", now)
+        self.btn_update.setText("Checking for Updates…")
+
+        def checked(update):
+            if update is not None:
+                self.offer_app_update(update)
+            elif manual:
+                self.show_msg("Up to Date", f"You have the latest version ({APP_VERSION}).")
+
+        def failed(error):
+            if manual:
+                self.show_msg("Update Check Failed", error)
+
+        self.run_update_job(check_for_update, checked, failed)
+
+    def offer_app_update(self, update):
+        from app_updates import download_update
+
+        prompt = QMessageBox(self)
+        prompt.setWindowTitle("Update Available")
+        prompt.setTextFormat(Qt.TextFormat.PlainText)
+        prompt.setText(f"PDF Master Pro {update.version} is available.")
+        prompt.setInformativeText("Save your work before installing. The app will close when you choose Install."
+                                  + (f"\n\n{update.notes}" if update.notes else ""))
+        download = prompt.addButton("Download", QMessageBox.ButtonRole.AcceptRole)
+        later = prompt.addButton("Later", QMessageBox.ButtonRole.RejectRole)
+        prompt.setDefaultButton(later)
+        prompt.exec()
+        if prompt.clickedButton() != download:
+            return
+
+        def ready(installer):
+            choice = QMessageBox.question(self, "Install Update",
+                                          "Save your work, then select Yes to close PDF Master Pro and open Setup.",
+                                          QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                          QMessageBox.StandardButton.No)
+            if choice != QMessageBox.StandardButton.Yes:
+                return
+            if getattr(self, "worker", None) is not None and self.worker.isRunning():
+                self.show_msg("Task in Progress", f"Let the current task finish, then open Setup from:\n{installer}")
+                return
+            try:
+                subprocess.Popen([str(installer)], cwd=installer.parent)
+            except OSError as error:
+                self.show_msg("Could Not Open Setup", f"{error}\n\nSetup file:\n{installer}")
+                return
+            self.close()
+
+        self.btn_update.setText("Downloading Update…")
+        self.run_update_job(lambda: download_update(update), ready,
+                            lambda error: self.show_msg("Update Download Failed", error))
 
     def run_background_task(self, title, work_func, on_success, *args, cancellable=True, **kwargs):
         self.progress_dlg = QProgressDialog(title, "Cancel", 0, 100, self)
@@ -1620,6 +1730,10 @@ class ModernUI(QMainWindow):
         self.btn_draw_color = QPushButton("🎨 Color")
         self.btn_draw_color.setStyleSheet("background-color: #ffe486; color: #091222; font-weight: bold;")
         self.btn_draw_color.clicked.connect(self.pick_draw_color)
+        self.btn_sample_color = QPushButton("Sample Color")
+        self.btn_sample_color.setCheckable(True)
+        self.btn_sample_color.setToolTip("Click a pixel on the original PDF page or image to use its color.")
+        self.btn_sample_color.clicked.connect(self.toggle_color_sampling)
 
         lbl_pen_size = QLabel("Brush:")
         lbl_pen_size.setStyleSheet("color: #a6beda; margin-left: 4px;")
@@ -1688,6 +1802,7 @@ class ModernUI(QMainWindow):
         tools_hl.addWidget(self.btn_mode_srect)
         tools_hl.addWidget(self.btn_mode_text)
         tools_hl.addWidget(self.btn_draw_color)
+        tools_hl.addWidget(self.btn_sample_color)
         tools_hl.addWidget(lbl_pen_size)
         tools_hl.addWidget(self.spin_pen_size)
         vl.addLayout(tools_hl)
@@ -2100,6 +2215,7 @@ class ModernUI(QMainWindow):
         if hasattr(self, 'btn_text_underline'):
             scene.text_underline = self.btn_text_underline.isChecked()
         scene.text_alignment = getattr(self, 'current_text_alignment', 'left')
+        scene.on_color_sample = self.sample_draw_color
         scene.on_mode_change_cb = self.set_draw_mode
         scene.on_text_size_changed_cb = self.on_text_size_changed_from_scene
         scene.selectionChanged.connect(self.on_scene_selection_changed)
@@ -2107,6 +2223,10 @@ class ModernUI(QMainWindow):
 
     def set_draw_mode(self, mode):
         self.current_draw_mode = mode
+        self.btn_sample_color.setChecked(mode == "sample")
+        if hasattr(self, "draw_view"):
+            cursor = Qt.CursorShape.CrossCursor if mode == "sample" else Qt.CursorShape.ArrowCursor
+            self.draw_view.viewport().setCursor(cursor)
         for btn in [self.btn_mode_select, self.btn_mode_draw, self.btn_mode_whiteout, self.btn_mode_rect, self.btn_mode_srect, self.btn_mode_text]:
             btn.setStyleSheet("background-color: #233657; color: #e3f2ff;")
             
@@ -2129,26 +2249,50 @@ class ModernUI(QMainWindow):
             if mode != 'draw' and hasattr(scene, 'brush_preview_item'):
                 scene.brush_preview_item.hide()
 
+    def toggle_color_sampling(self, enabled):
+        if not self.draw_scenes:
+            self.btn_sample_color.setChecked(False)
+            self.show_msg("No File Open", "Open a PDF or image to sample a color.")
+            return
+        if enabled:
+            self.draw_mode_before_sampling = self.current_draw_mode
+            self.set_draw_mode("sample")
+        else:
+            self.set_draw_mode(self.draw_mode_before_sampling)
+
+    def sample_draw_color(self, position):
+        background = self.draw_scenes[self.draw_current_page]["bg_item"]
+        point = background.mapFromScene(position) - background.offset()
+        image = background.pixmap().toImage()
+        scale = image.devicePixelRatio()
+        x, y = point.x() * scale, point.y() * scale
+        if 0 <= x < image.width() and 0 <= y < image.height():
+            self.set_draw_color(image.pixelColor(int(x), int(y)), recolor_selection=False)
+            self.set_draw_mode(self.draw_mode_before_sampling)
+
+    def set_draw_color(self, color, *, recolor_selection):
+        self.current_draw_color = color
+        code = color.name().upper()
+        contrast = "#000000" if color.lightness() > 128 else "#ffffff"
+        self.btn_draw_color.setText(code)
+        self.btn_draw_color.setToolTip(f"Current drawing color: {code}. Click to choose a color.")
+        self.btn_draw_color.setStyleSheet(f"background-color: {code}; color: {contrast}; font-weight: bold;")
+        scene = self.draw_view.scene()
+        if scene is not None:
+            scene.pen.setColor(color)
+            if recolor_selection:
+                for item in scene.selectedItems():
+                    if isinstance(item, QGraphicsRectItem) and item.brush().style() != Qt.BrushStyle.NoBrush:
+                        item.setBrush(QBrush(color))
+                    elif isinstance(item, (QGraphicsPathItem, QGraphicsRectItem)):
+                        pen = item.pen()
+                        pen.setColor(color)
+                        item.setPen(pen)
+
     def pick_draw_color(self):
         color = QColorDialog.getColor(self.current_draw_color, self, "Select Color")
         if color.isValid():
-            self.current_draw_color = color
-            self.btn_draw_color.setStyleSheet(f"background-color: {color.name()}; color: {'#000000' if color.lightness() > 128 else '#ffffff'}; font-weight: bold;")
-            if hasattr(self, 'draw_view') and self.draw_view.scene():
-                scene = self.draw_view.scene()
-                scene.pen.setColor(color)
-                for it in scene.selectedItems():
-                    if isinstance(it, QGraphicsPathItem):
-                        p = it.pen()
-                        p.setColor(color)
-                        it.setPen(p)
-                    elif isinstance(it, QGraphicsRectItem):
-                        if it.brush().style() != Qt.BrushStyle.NoBrush:
-                            it.setBrush(QBrush(color))
-                        else:
-                            p = it.pen()
-                            p.setColor(color)
-                            it.setPen(p)
+            self.set_draw_color(color, recolor_selection=True)
 
     def load_canvas_dialog(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open File", "", "Files (*.pdf *.png *.jpg *.jpeg *.jfif *.webp *.bmp *.tiff *.tif *.ico *.gif);;All Files (*.*)")
@@ -2333,14 +2477,14 @@ class ModernUI(QMainWindow):
         btn_color.clicked.connect(self.pick_num_color)
 
         btn_generate = QPushButton("⚙️ 2. Apply Text/Style")
-        btn_generate.clicked.connect(self.generate_numbering_data)
+        btn_generate.clicked.connect(lambda: self.generate_numbering_data())
 
         btn_save = QPushButton("💾 3. Save Final PDF")
         btn_save.setStyleSheet("background-color: #97f5be; color: #091222;")
         btn_save.clicked.connect(self.save_final_numbering)
 
         controls.addWidget(btn_load_pdf)
-        controls.addWidget(QLabel("Start:"))
+        controls.addWidget(QLabel("First number:"))
         controls.addWidget(self.num_start)
         controls.addWidget(QLabel("Size:"))
         controls.addWidget(self.num_size)
@@ -2350,6 +2494,22 @@ class ModernUI(QMainWindow):
         controls.addWidget(btn_generate)
         controls.addWidget(btn_save)
         layout.addLayout(controls)
+
+        placement = QHBoxLayout()
+        self.num_first_page = QSpinBox()
+        self.num_first_page.setRange(1, 1)
+        self.num_first_page.setToolTip("Physical PDF page where numbering begins.")
+        self.num_layout = QComboBox()
+        self.num_layout.addItems(["Single position", "Alternate: right first", "Alternate: left first"])
+        self.num_layout.setToolTip("Alternation starts on the first numbered page. Drag each side to set its position.")
+        placement.addWidget(QLabel("Start on PDF page:"))
+        placement.addWidget(self.num_first_page)
+        placement.addWidget(QLabel("Placement:"))
+        placement.addWidget(self.num_layout)
+        placement.addStretch()
+        layout.addLayout(placement)
+        self.num_first_page.valueChanged.connect(self.change_numbering_layout)
+        self.num_layout.currentIndexChanged.connect(self.change_numbering_layout)
 
         nav_hl = QHBoxLayout()
         btn_prev = QPushButton("◀ Prev Page")
@@ -2361,14 +2521,14 @@ class ModernUI(QMainWindow):
         btn_next = QPushButton("Next Page ▶")
         btn_next.clicked.connect(self.next_num_page)
         
-        btn_sync = QPushButton("🔄 Sync Position to All Pages")
-        btn_sync.clicked.connect(self.sync_numbering_positions)
+        self.btn_num_sync = QPushButton("🔄 Sync Position to All Pages")
+        self.btn_num_sync.clicked.connect(self.sync_numbering_positions)
         
         nav_hl.addWidget(btn_prev)
         nav_hl.addWidget(self.lbl_num_page)
         nav_hl.addWidget(btn_next)
         nav_hl.addStretch()
-        nav_hl.addWidget(btn_sync)
+        nav_hl.addWidget(self.btn_num_sync)
         layout.addLayout(nav_hl)
 
         self.num_scene = QGraphicsScene()
@@ -2380,6 +2540,7 @@ class ModernUI(QMainWindow):
         self.num_doc = None
         self.loaded_pdf_path_for_num = None
         self.page_numbering_data = {}
+        self.num_side_positions = {}
         self.num_current_page = 0
         
         return tab
@@ -2396,64 +2557,96 @@ class ModernUI(QMainWindow):
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "Select PDF", "", "PDF Files (*.pdf)")
         if path:
-            if self.num_doc: self.num_doc.close()
+            if self.num_doc:
+                self.num_doc.close()
             self.loaded_pdf_path_for_num = path
             self.num_doc = fitz.open(path)
             self.num_current_page = 0
-            self.generate_numbering_data(is_initial=True)
+            self.num_text_item = None
+            self.page_numbering_data.clear()
+            self.num_side_positions.clear()
+            self.num_first_page.blockSignals(True)
+            self.num_first_page.setRange(1, len(self.num_doc))
+            self.num_first_page.setValue(1)
+            self.num_first_page.blockSignals(False)
+            self.generate_numbering_data()
 
-    def generate_numbering_data(self, is_initial=False):
-        if not self.num_doc: return
+    def change_numbering_layout(self, _):
+        if not self.num_doc:
+            return
+        self.save_current_num_pos()
+        self.num_current_page = self.num_first_page.value() - 1
+        self.generate_numbering_data(preserve_drag=False)
+
+    def generate_numbering_data(self, *, preserve_drag=True):
+        import pymupdf as fitz
+
+        if not self.num_doc:
+            return
+        if preserve_drag:
+            self.save_current_num_pos()
         fmt = self.num_format.text()
-        start = self.num_start.value()
+        number = self.num_start.value()
         size = self.num_size.value()
-        
-        for i in range(len(self.num_doc)):
-            page = self.num_doc[i]
-            
-            if is_initial or i not in self.page_numbering_data:
-                w = page.rect.width
-                h = page.rect.height
-                x = w / 2 - 20
-                y = h - 40
-                self.page_numbering_data[i] = {'x': x, 'y': y}
-                
-            self.page_numbering_data[i].update({
-                'text': fmt.replace("{num}", str(start + i)),
-                'size': size,
-                'color': self.num_color
-            })
-            
+        first = self.num_first_page.value() - 1
+        layout = self.num_layout.currentIndex()
+        old_data = self.page_numbering_data
+        self.page_numbering_data = {}
+        self.btn_num_sync.setEnabled(layout == 0)
+        for index in range(first, len(self.num_doc)):
+            offset = index - first
+            rect = self.num_doc[index].rect
+            text = fmt.replace("{num}", str(number + offset))
+            side = None if not layout else ("right" if (offset + layout) % 2 else "left")
+            old = old_data.get(index)
+            if side == "right":
+                x = max(0, rect.width - fitz.get_text_length(text, fontsize=size) - 24)
+            else:
+                x = 24 if side == "left" else rect.width / 2 - 20
+            data = {"x": x, "y": rect.height - 40, "text": text, "size": size,
+                    "color": self.num_color, "side": side}
+            if side in self.num_side_positions:
+                relative_x, relative_y = self.num_side_positions[side]
+                data.update(x=rect.width * relative_x, y=rect.height * relative_y)
+            elif old and side is None and old["side"] is None:
+                data.update(x=old["x"], y=old["y"])
+            self.page_numbering_data[index] = data
         self.show_numbering_page()
 
     def save_current_num_pos(self):
-        if self.num_text_item and self.num_current_page in self.page_numbering_data:
-            self.page_numbering_data[self.num_current_page]['x'] = self.num_text_item.x()
-            self.page_numbering_data[self.num_current_page]['y'] = self.num_text_item.y()
+        data = self.page_numbering_data.get(self.num_current_page)
+        if self.num_text_item is None or data is None:
+            return
+        x, y = self.num_text_item.x(), self.num_text_item.y()
+        if (x, y) == (data["x"], data["y"]):
+            return
+        data.update(x=x, y=y)
+        if data["side"] is not None:
+            self.apply_numbering_position(self.num_current_page, data)
 
     def show_numbering_page(self):
-        if not self.num_doc: return
+        if not self.num_doc:
+            return
+        self.num_text_item = None
         self.num_scene.clear()
-        
         page = self.num_doc[self.num_current_page]
-        pix = page.get_pixmap(dpi=72)
-        img = self.pixmap_to_qimage(pix)
-        pixmap = QPixmap.fromImage(img)
-        
+        pixmap = QPixmap.fromImage(self.pixmap_to_qimage(page.get_pixmap(dpi=72)))
         self.num_scene.addPixmap(pixmap)
         self.num_scene.setSceneRect(QRectF(pixmap.rect()))
-        
-        data = self.page_numbering_data[self.num_current_page]
-        
-        self.num_text_item = QGraphicsTextItem(data['text'])
-        self.num_text_item.setDefaultTextColor(QColor(int(data['color'][0]*255), int(data['color'][1]*255), int(data['color'][2]*255)))
-        self.num_text_item.setFont(QFont("Arial", data['size']))
+
+        data = self.page_numbering_data.get(self.num_current_page)
+        label = f"Page {self.num_current_page + 1} / {len(self.num_doc)}"
+        self.lbl_num_page.setText(label if data else f"{label} — Not numbered")
+        if data is None:
+            return
+
+        self.num_text_item = QGraphicsTextItem(data["text"])
+        self.num_text_item.setDefaultTextColor(QColor.fromRgbF(*data["color"]))
+        self.num_text_item.setFont(QFont("Arial", data["size"]))
         self.num_text_item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsMovable, True)
         self.num_text_item.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable, True)
-        self.num_text_item.setPos(data['x'], data['y'])
+        self.num_text_item.setPos(data["x"], data["y"])
         self.num_scene.addItem(self.num_text_item)
-        
-        self.lbl_num_page.setText(f"Page {self.num_current_page + 1} / {len(self.num_doc)}")
 
     def next_num_page(self):
         if self.num_doc and self.num_current_page < len(self.num_doc) - 1:
@@ -2467,49 +2660,47 @@ class ModernUI(QMainWindow):
             self.num_current_page -= 1
             self.show_numbering_page()
 
+    def apply_numbering_position(self, reference_index, reference):
+        rect = self.num_doc[reference_index].rect
+        relative_x, relative_y = reference["x"] / rect.width, reference["y"] / rect.height
+        side = reference["side"]
+        if side is not None:
+            self.num_side_positions[side] = (relative_x, relative_y)
+        for index, data in self.page_numbering_data.items():
+            if index != reference_index and data["side"] == side:
+                rect = self.num_doc[index].rect
+                data.update(x=rect.width * relative_x, y=rect.height * relative_y)
+
     def sync_numbering_positions(self):
-        if not self.num_doc: return
+        data = self.page_numbering_data.get(self.num_current_page)
+        if data is None:
+            return
         self.save_current_num_pos()
-        
-        ref_data = self.page_numbering_data[self.num_current_page]
-        ref_page = self.num_doc[self.num_current_page]
-        w0, h0 = ref_page.rect.width, ref_page.rect.height
-        
-        rel_x = ref_data['x'] / w0 if w0 > 0 else 0
-        rel_y = ref_data['y'] / h0 if h0 > 0 else 0
-        
-        for i in range(len(self.num_doc)):
-            if i == self.num_current_page: continue
-            page = self.num_doc[i]
-            self.page_numbering_data[i]['x'] = page.rect.width * rel_x
-            self.page_numbering_data[i]['y'] = page.rect.height * rel_y
-            
-        self.show_msg("Synced", "Position synced to all pages based on the current page's layout.")
+        self.apply_numbering_position(self.num_current_page, data)
+        self.show_msg("Synced", "Position synced to all numbered pages.")
 
     def save_final_numbering(self):
-        import pymupdf as fitz
-
-        if not self.num_doc: return
+        if not self.num_doc:
+            return
         self.save_current_num_pos()
         in_path = self.loaded_pdf_path_for_num
         out_path = self.get_auto_output_path(in_path, "numbered", ".pdf")
-        data_map = self.page_numbering_data.copy()
+        data_map = {index: data.copy() for index, data in self.page_numbering_data.items()}
+
         def work(progress_cb):
-            import fitz
-            out_doc = fitz.open(in_path)
-            total = len(out_doc)
-            for i in range(total):
-                page = out_doc[i]
-                data = data_map[i]
-                target_y = data['y'] + (data['size'] * 0.8)
-                page.insert_text(fitz.Point(data['x'], target_y), data['text'], fontsize=data['size'], color=data['color'])
-                progress_cb(int(((i + 1) / total) * 90))
-            out_doc.save(out_path)
-            out_doc.close()
-            progress_cb(100)
-        self.run_background_task("Applying Page Numbers...", work, lambda r: self.show_msg("Success", f"Numbered PDF saved to:\n{out_path}"))
+            import pymupdf as fitz
 
+            with fitz.open(in_path) as out_doc:
+                for done, (index, data) in enumerate(data_map.items(), 1):
+                    page = out_doc[index]
+                    baseline = fitz.Point(data["x"], data["y"] + data["size"] * 0.8)
+                    page.insert_text(baseline * page.derotation_matrix, data["text"], rotate=page.rotation,
+                                     fontsize=data["size"], color=data["color"])
+                    progress_cb(done * 90 // len(data_map))
+                out_doc.save(out_path)
 
+        self.run_background_task("Applying Page Numbers...", work,
+                                 lambda _: self.show_msg("Success", f"Numbered PDF saved to:\n{out_path}"))
 
     def pdf_to_word(self, path=None):
         pdf_path = path or QFileDialog.getOpenFileName(self, "Select PDF", "", "PDF Files (*.pdf)")[0]
